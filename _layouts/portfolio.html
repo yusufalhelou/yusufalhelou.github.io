@@ -108,16 +108,24 @@ title: Yusuf Alhelou
 
 <section id="contact" class="contact-section" data-scrollable-section>
     <h2 class="section-title">Get in Touch</h2>
-    <form class="contact-form" id="contact-form" action="https://script.google.com/macros/s/AKfycby8QS7GXgJl1FpGt8DedAV5OzYMZxNtN7lsI-dp0BhkdAOMVj5If3ZbAdyht5kt4jg/exec" method="POST">
-        <input type="text" name="name" placeholder="Your Name" required>
-        <input type="email" name="email" placeholder="Your Email" required>
-        <textarea rows="5" name="message" placeholder="Your Message" required></textarea>
+    <form class="contact-form" id="contact-form" action="/api/contact" method="POST" novalidate>
+        <input type="text" name="name" placeholder="Your Name" minlength="2" maxlength="100" autocomplete="name" required>
+        <input type="email" name="email" placeholder="Your Email" maxlength="254" autocomplete="email" required>
+        <textarea rows="5" name="message" placeholder="Your Message" minlength="5" maxlength="3000" required></textarea>
+        <div class="contact-aux-wrap" aria-hidden="true">
+            <label for="topic-code">Leave this field empty</label>
+            <input type="text" id="topic-code" name="topic_code" tabindex="-1" autocomplete="off" data-lpignore="true" data-1p-ignore="true" data-bwignore="true">
+        </div>
+        <div id="contact-turnstile" class="contact-turnstile"></div>
         <button type="submit" id="submit-button">Send Message</button>
     </form>
+    <noscript>
+        <p class="mt-4 text-center text-sm text-gray-400">Please enable JavaScript to verify and send a message.</p>
+    </noscript>
     <!-- Form Success Icon -->
     <div id="form-success-icon"><i class="fas fa-heart"></i></div>
     <!-- Message display area -->
-    <div id="form-messages" class="mt-4 text-center"></div>
+    <div id="form-messages" class="mt-4 text-center" role="status" aria-live="polite"></div>
 
     <!-- Pulsating Circles Container -->
     <div class="pulsating-circles-container">

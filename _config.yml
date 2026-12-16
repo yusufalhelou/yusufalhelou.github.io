@@ -32,3 +32,6 @@ sitemap:
     - HBDYomna.html 
     - holo-card.html
     - json.html
+
+exclude:
+  - workers

@@ -88,6 +88,19 @@
     });
   });
 </script>
+
+{% if page.layout == 'portfolio' %}
+<script>
+  window.__contactTurnstileState = { loaded: false, renderFn: null };
+  window.onContactTurnstileLoad = function () {
+    window.__contactTurnstileState.loaded = true;
+    if (typeof window.__contactTurnstileState.renderFn === 'function') {
+      window.__contactTurnstileState.renderFn();
+    }
+  };
+</script>
+<script src="https://challenges.cloudflare.com/turnstile/v0/api.js?onload=onContactTurnstileLoad&render=explicit" async defer></script>
+{% endif %}
 	
 <style>
 	
@@ -935,6 +948,30 @@ textarea:focus-visible {
             background-color: var(--color-hover-accent);
             transform: translateY(-1px);
             box-shadow: 0 44px 8px rgba(102, 15, 17, 0.4); /* Adjusted shadow color */
+        }
+
+        .contact-form button:disabled {
+            opacity: 0.65;
+            cursor: not-allowed;
+            transform: none;
+        }
+
+        .contact-aux-wrap {
+            position: absolute;
+            left: -9999px;
+            top: auto;
+            width: 1px;
+            height: 1px;
+            overflow: hidden;
+            opacity: 0;
+            pointer-events: none;
+        }
+
+        .contact-turnstile {
+            display: flex;
+            justify-content: center;
+            cursor: auto;
+            min-height: 0;
         }
 
         /* Styling for form messages */
@@ -2651,55 +2688,222 @@ document.addEventListener('mouseover', (e) => {
             observer.observe(finalSection);
 
             // --- Contact Form Submission Handling ---
-            contactForm.addEventListener('submit', async (event) => {
-                event.preventDefault(); // Prevent the default form submission (stops redirection)
+            if (contactForm && submitButton && formMessages && formSuccessIcon) {
+                const TURNSTILE_SITEKEY = '0x4AAAAAAGyKsaZ7QacCY-4v';
+                const CONTACT_GUARD_KEY = 'ya_contact_guard_v2';
+                const CONTACT_COOLDOWN_MS = 60 * 1000;
+                const CONTACT_WINDOW_MS = 15 * 60 * 1000;
+                const CONTACT_MAX_IN_WINDOW = 3;
 
-                submitButton.textContent = 'Sending...'; // Show loading state
-                submitButton.disabled = true; // Disable button to prevent multiple submissions
-                formMessages.classList.remove('show', 'success', 'error'); // Clear previous text messages
-                formMessages.textContent = ''; // Clear text
-                formSuccessIcon.classList.remove('show-icon'); // Hide the success icon
+                const turnstileContainer = document.getElementById('contact-turnstile');
+                let contactWidgetId;
+                let turnstileToken = '';
+                let messageHideTimer = null;
 
-                const formData = new FormData(contactForm); // Get form data
-
-                try {
-                    const response = await fetch(contactForm.action, {
-                        method: 'POST',
-                        body: formData,
-                        // mode: 'no-cors' is often needed for Apps Script, but the platform might handle it.
-                        // If you encounter CORS issues, uncomment the line below:
-                        // mode: 'no-cors'
-                    });
-
-                    // Google Apps Script typically returns a text response.
-                    // We check if the response was OK (status 200-299)
-                    if (response.ok || response.status === 200) { // Apps Script often returns 200 even with 'no-cors'
-                        formMessages.textContent = 'Thank you for reaching out! I will get back to you soon.'; // Updated message
-                        formMessages.classList.add('show', 'success');
-                        formSuccessIcon.classList.add('show-icon'); // Show the success icon
-                        contactForm.reset(); // Clear form fields
-                    } else {
-                        const errorText = await response.text(); // Try to read error message from response
-                        formMessages.textContent = `Oops! Something went wrong. Please try again. (${errorText})`;
-                        formMessages.classList.add('show', 'error');
-                        formSuccessIcon.classList.remove('show-icon'); // Ensure icon is hidden on error
+                function showFormStatus(text, isSuccess) {
+                    if (messageHideTimer) {
+                        clearTimeout(messageHideTimer);
                     }
-                } catch (error) {
-                    console.error('Error submitting form:', error);
-                    formMessages.textContent = 'Network error. Please check your internet connection and try again.';
-                    formMessages.classList.add('show', 'error');
-                    formSuccessIcon.classList.remove('show-icon'); // Ensure icon is hidden on network error
-                } finally {
-                    submitButton.textContent = 'Send Message'; // Revert button text
-                    submitButton.disabled = false; // Re-enable button
-                    // Hide message and icon after a few seconds
-                    setTimeout(() => {
+                    formMessages.textContent = text;
+                    formMessages.classList.remove('show', 'success', 'error');
+                    formMessages.classList.add('show', isSuccess ? 'success' : 'error');
+                    if (isSuccess) {
+                        formSuccessIcon.classList.add('show-icon');
+                    } else {
+                        formSuccessIcon.classList.remove('show-icon');
+                    }
+                    messageHideTimer = setTimeout(() => {
                         formMessages.classList.remove('show');
                         formMessages.textContent = '';
                         formSuccessIcon.classList.remove('show-icon');
-                    }, 5000); // Message disappears after 5 seconds
+                    }, 6000);
                 }
-            });
+
+                function readGuardState() {
+                    try {
+                        const raw = localStorage.getItem(CONTACT_GUARD_KEY);
+                        if (!raw) return { timestamps: [] };
+                        const parsed = JSON.parse(raw);
+                        const now = Date.now();
+                        const timestamps = Array.isArray(parsed.timestamps)
+                            ? parsed.timestamps.filter((ts) => typeof ts === 'number' && now - ts < CONTACT_WINDOW_MS)
+                            : [];
+                        return { timestamps };
+                    } catch {
+                        return { timestamps: [] };
+                    }
+                }
+
+                function recordSubmission() {
+                    try {
+                        const now = Date.now();
+                        const state = readGuardState();
+                        state.timestamps.push(now);
+                        localStorage.setItem(CONTACT_GUARD_KEY, JSON.stringify({ timestamps: state.timestamps }));
+                    } catch {
+                        // Ignore storage failures
+                    }
+                }
+
+                function validateContactClient(name, email, message) {
+                    if (/[\r\n]/.test(name)) {
+                        return 'Please enter a valid single-line name.';
+                    }
+                    const trimmedName = name.trim();
+                    if (trimmedName.length < 2 || trimmedName.length > 100) {
+                        return 'Name must be between 2 and 100 characters.';
+                    }
+                    if (/[<>]/.test(trimmedName)) {
+                        return 'Name cannot contain HTML characters.';
+                    }
+                    if (/(?:https?:\/\/|www\.|share\.google|telegra\.ph|\b[a-z0-9-]+\.(?:com|net|org|io|cc|ru|xyz|top|info|biz|me|ly|ph|co)\b)/i.test(trimmedName)) {
+                        return 'Please enter your name without links or domains.';
+                    }
+
+                    const trimmedEmail = email.trim();
+                    if (/[\r\n\s<>]/.test(trimmedEmail) || trimmedEmail.length < 5 || trimmedEmail.length > 254 || !/^[^\s@<>]+@[^\s@<>]+\.[^\s@<>]{2,}$/.test(trimmedEmail)) {
+                        return 'Please enter a valid email address.';
+                    }
+
+                    const trimmedMessage = message.replace(/\r\n/g, '\n').trim();
+                    if (trimmedMessage.length < 5 || trimmedMessage.length > 3000) {
+                        return 'Message must be between 5 and 3000 characters.';
+                    }
+                    if (/<a\b|<script\b|\[url\b/i.test(trimmedMessage)) {
+                        return 'HTML or BBCode link markup is not allowed.';
+                    }
+                    const urlMatches = trimmedMessage.match(/(?:https?:\/\/|www\.)/gi) || [];
+                    if (urlMatches.length > 2) {
+                        return 'Please include at most 2 URLs in your message.';
+                    }
+                    if (/(.)\1{14,}/.test(trimmedMessage)) {
+                        return 'Message contains excessive repeated characters.';
+                    }
+                    return null;
+                }
+
+                function renderContactTurnstile() {
+                    if (!turnstileContainer || contactWidgetId !== undefined || !window.turnstile || typeof window.turnstile.render !== 'function') {
+                        return;
+                    }
+                    contactWidgetId = window.turnstile.render(turnstileContainer, {
+                        sitekey: TURNSTILE_SITEKEY,
+                        action: 'contact',
+                        theme: 'dark',
+                        appearance: 'interaction-only',
+                        callback: (token) => {
+                            turnstileToken = token || '';
+                        },
+                        'expired-callback': () => {
+                            turnstileToken = '';
+                        },
+                        'error-callback': () => {
+                            turnstileToken = '';
+                        },
+                    });
+                }
+
+                if (window.__contactTurnstileState) {
+                    window.__contactTurnstileState.renderFn = renderContactTurnstile;
+                }
+                if ((window.__contactTurnstileState && window.__contactTurnstileState.loaded) || window.turnstile) {
+                    renderContactTurnstile();
+                }
+
+                contactForm.addEventListener('submit', async (event) => {
+                    event.preventDefault();
+
+                    const formData = new FormData(contactForm);
+                    const honeypotValue = String(formData.get('topic_code') || '').trim();
+                    if (honeypotValue.length > 0) {
+                        showFormStatus('Thank you for reaching out! I will get back to you soon.', true);
+                        contactForm.reset();
+                        return;
+                    }
+
+                    const nameValue = String(formData.get('name') || '');
+                    const emailValue = String(formData.get('email') || '');
+                    const messageValue = String(formData.get('message') || '');
+                    const validationError = validateContactClient(nameValue, emailValue, messageValue);
+                    if (validationError) {
+                        showFormStatus(validationError, false);
+                        return;
+                    }
+
+                    const now = Date.now();
+                    const guardState = readGuardState();
+                    const lastTs = guardState.timestamps[guardState.timestamps.length - 1];
+                    if (typeof lastTs === 'number' && now - lastTs < CONTACT_COOLDOWN_MS) {
+                        showFormStatus('Please wait a minute before sending another message.', false);
+                        return;
+                    }
+                    if (guardState.timestamps.length >= CONTACT_MAX_IN_WINDOW) {
+                        showFormStatus('Too many messages sent recently. Please try again later.', false);
+                        return;
+                    }
+
+                    const token = turnstileToken || (
+                        contactWidgetId !== undefined &&
+                        window.turnstile &&
+                        typeof window.turnstile.getResponse === 'function'
+                            ? window.turnstile.getResponse(contactWidgetId) || ''
+                            : ''
+                    );
+                    if (!token) {
+                        showFormStatus('Please wait a moment or complete the security check below, then try again.', false);
+                        return;
+                    }
+
+                    formData.set('cf-turnstile-response', token);
+
+                    submitButton.textContent = 'Sending...';
+                    submitButton.disabled = true;
+                    if (messageHideTimer) {
+                        clearTimeout(messageHideTimer);
+                    }
+                    formMessages.classList.remove('show', 'success', 'error');
+                    formMessages.textContent = '';
+                    formSuccessIcon.classList.remove('show-icon');
+
+                    try {
+                        const response = await fetch('/api/contact', {
+                            method: 'POST',
+                            body: formData,
+                            headers: {
+                                Accept: 'application/json',
+                            },
+                        });
+
+                        let data = null;
+                        try {
+                            data = await response.json();
+                        } catch {
+                            data = null;
+                        }
+
+                        if (response.ok && data && data.ok === true) {
+                            recordSubmission();
+                            showFormStatus(data.message || 'Thank you for reaching out! I will get back to you soon.', true);
+                            contactForm.reset();
+                        } else {
+                            const errMsg = (data && data.error)
+                                ? data.error
+                                : 'Oops! Something went wrong. Please try again.';
+                            showFormStatus(errMsg, false);
+                        }
+                    } catch (error) {
+                        console.error('Error submitting form:', error);
+                        showFormStatus('Network error. Please check your internet connection and try again.', false);
+                    } finally {
+                        submitButton.textContent = 'Send Message';
+                        submitButton.disabled = false;
+                        if (contactWidgetId !== undefined && window.turnstile && typeof window.turnstile.reset === 'function') {
+                            window.turnstile.reset(contactWidgetId);
+                        }
+                        turnstileToken = '';
+                    }
+                });
+            }
 
             // --- Dynamic Benzene Pattern Generation ---
             // Function to create a single SVG benzene ring
